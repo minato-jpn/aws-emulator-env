@@ -1,0 +1,85 @@
+#!/usr/bin/env bash
+# このプロジェクトの docker compose を、どのディレクトリからでも操作するコマンド
+set -euo pipefail
+
+# シンボリックリンク経由で実行しても、リポジトリの場所が分かるようにする
+ROOT=$(dirname "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")")
+DASHBOARD_URL=http://localhost:8501
+
+compose() {
+  docker compose --project-directory "$ROOT" -f "$ROOT/docker-compose.yaml" "$@"
+}
+
+usage() {
+  cat <<EOF
+使い方: aws-emu <コマンド> [引数...]
+
+  up -d                    起動する
+  down                     停止する (データは消えます)
+  logs [-f] [サービス]     ログを表示する
+  sh [サービス]            コンテナに sh で入る (省略時: dashboard)
+  bash [サービス]          コンテナに bash で入る (省略時: dashboard)
+  exec <サービス> <コマンド>  コンテナ内でコマンドを実行する
+  container ls             コンテナの一覧を表示する
+  dashboard                ダッシュボードをブラウザで開く
+  run <コマンド>           接続設定を付けて、ホストでコマンドを実行する
+  aws <引数...>            接続設定を付けて、ホストの AWS CLI を実行する
+  env                      今のシェルに接続設定を読み込む: eval "\$(aws-emu env)"
+  help                     この説明を表示する
+
+その他のコマンド (ps, restart, build など) は docker compose にそのまま渡します。
+EOF
+}
+
+case "${1:-help}" in
+  help | -h | --help)
+    usage
+    ;;
+  run | aws)
+    [[ $1 == run ]] && shift
+    if (($# == 0)); then
+      echo "使い方: aws-emu run <コマンド> [引数...]" >&2
+      exit 2
+    fi
+    # このスクリプトのプロセス内で読み込むので、呼び出し元のシェルは変わらない
+    source "$ROOT/emulator-env.sh"
+    exec "$@"
+    ;;
+  env)
+    # 出力を eval すると、呼び出し元のシェルに読み込まれる
+    printf 'source %q\n' "$ROOT/emulator-env.sh"
+    ;;
+  up)
+    # 先に作らないと Docker が root 所有で作成してしまう
+    mkdir -p "$HOME/.aws/emulator"
+    compose "$@"
+    ;;
+  sh | bash)
+    shell=$1
+    shift
+    compose exec "${1:-dashboard}" "$shell"
+    ;;
+  container)
+    if [[ ${2:-} != ls ]]; then
+      echo "使い方: aws-emu container ls" >&2
+      exit 2
+    fi
+    shift 2
+    compose ps -a "$@"
+    ;;
+  dashboard)
+    if [[ -z $(compose ps -q --status running dashboard) ]]; then
+      echo "ダッシュボードが起動していません。aws-emu up -d を実行してください。" >&2
+      exit 1
+    fi
+    echo "$DASHBOARD_URL"
+    # ブラウザを開けない環境では、URL の表示だけにする
+    if command -v xdg-open >/dev/null; then
+      xdg-open "$DASHBOARD_URL" >/dev/null 2>&1 ||
+        echo "ブラウザを開けませんでした。上の URL を開いてください。" >&2
+    fi
+    ;;
+  *)
+    compose "$@"
+    ;;
+esac
